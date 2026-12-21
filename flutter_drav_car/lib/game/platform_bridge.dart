@@ -30,12 +30,14 @@ class GamePlatform {
     String form = 'car',
     int scene = 0,
     double speed = 0,
+    double turn = 0,
   }) async {
     await call('drive', {
       'playing': playing,
       'form': form,
       'scene': scene,
       'speed': speed,
+      'turn': turn,
     });
   }
 

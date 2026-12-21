@@ -14,7 +14,9 @@ android {
     // This Dart/Kotlin game ships precompiled Flutter libraries and has no C++ targets.
     // Clear Flutter's synthetic empty CMake target to avoid downloading an unused NDK.
     externalNativeBuild { cmake { path = null } }
-    packaging { jniLibs { keepDebugSymbols += "**/*.so"; useLegacyPackaging = true } }
+    // Use the installed strip tool for Flutter's prebuilt libraries.
+    ndkVersion = "28.2.13676358"
+    packaging { jniLibs { useLegacyPackaging = true } }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

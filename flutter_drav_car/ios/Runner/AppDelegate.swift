@@ -13,19 +13,33 @@ import AVFoundation
   private var loops: [String: AVAudioPlayer] = [:]
   private var engineLoop: AVAudioPlayer?
   private var ambientLoop: AVAudioPlayer?
-  private func stopDrive() { engineLoop?.pause(); ambientLoop?.pause() }
+  private func stopDrive() { engineLoop?.pause(); ambientLoop?.pause(); loops["rolling"]?.pause() }
   private func drive(_ args: [String: Any]?) {
     guard args?["playing"] as? Bool == true else { stopDrive(); return }
     let form = args?["form"] as? String ?? "car"
     let scene = min(2, max(0, (args?["scene"] as? NSNumber)?.intValue ?? 0))
     let speed = min(1, max(0, (args?["speed"] as? NSNumber)?.floatValue ?? 0))
+    let turn = min(1, max(0, (args?["turn"] as? NSNumber)?.floatValue ?? 0))
+    let motorized = ["car", "tank", "plane"].contains(form)
+    if let road = loops["rolling"] {
+      switch form {
+      case "car", "tank": road.volume = 0.04 + 0.115 * speed + 0.12 * turn
+      case "plane": road.volume = 0.06 + 0.14 * speed + 0.08 * turn
+      default: road.volume = 0.05 * speed
+      }
+      road.rate = 0.66 + speed * 0.46
+      if !road.isPlaying { road.play() }
+    }
     if let player = loops["engine_" + form] {
       if engineLoop !== player { engineLoop?.pause(); engineLoop = player; player.currentTime = 0 }
-      player.rate = 0.84 + speed * 0.22; player.volume = 0.11 + speed * 0.08; player.play()
+      if motorized { player.rate = 0.61 + speed * 0.53 + turn * 0.09 }
+      else { player.rate = min(1.5, max(0.5, speed * 1.319)) }
+      player.volume = 0.105 + speed * 0.10 + turn * 0.034
+      if !player.isPlaying { player.play() }
     }
     if let player = loops["ambient_" + ["grass", "sea", "candy"][scene]] {
       if ambientLoop !== player { ambientLoop?.pause(); ambientLoop = player; player.currentTime = 0 }
-      player.volume = 0.14; player.play()
+      player.volume = 0.14; if !player.isPlaying { player.play() }
     }
   }
   private let keys = ["music", "effects", "fast", "scene", "best", "musicTrack", "gentleRock"]
@@ -86,7 +100,7 @@ import AVFoundation
         }
       }
     }
-    for name in ["engine_car", "engine_plane", "engine_tank", "engine_dinosaur", "engine_peppa", "ambient_grass", "ambient_sea", "ambient_candy"] {
+    for name in ["rolling", "engine_car", "engine_plane", "engine_tank", "engine_dinosaur", "engine_peppa", "ambient_grass", "ambient_sea", "ambient_candy"] {
       if let path = assetPath(name), let player = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: path)) {
         player.enableRate = true; player.numberOfLoops = -1; player.prepareToPlay(); loops[name] = player
       }

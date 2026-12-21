@@ -22,7 +22,7 @@ extension VehicleFormInfo on VehicleForm {
     VehicleForm.plane => '小飞机',
     VehicleForm.tank => '玩具坦克',
     VehicleForm.dinosaur => '小恐龙',
-    VehicleForm.peppa => '小猪佩奇',
+    VehicleForm.peppa => '小猪车手',
   };
   ItemKind get pickup => ItemKind.values[index + 4];
 }
@@ -79,22 +79,49 @@ class GameModel {
   int combo = 0, bestCombo = 0, dodges = 0;
   double comboTime = 0, transition = 0, impact = 0, lean = 0;
   double voiceIn = 1.4;
+  double lateralSpeed = 0, cameraX = 0, brake = 0, bodyPitch = 0;
+  double passPan = 0;
+  double get turnLoad => (lateralSpeed.abs() / 4).clamp(0.0, 1.0);
+  double get speedFraction => (speed / .37).clamp(0.0, 1.0);
+  int? _lastLane;
+  // The road and the sound layers use the same speed as the collision model.
+  void _drive(double dt) {
+    // Exact critically damped response. Rapid reversals retain momentum without
+    // overshooting the track. The camera follows slightly behind the chassis.
+    const omega = 17.0;
+    final error = x - target;
+    final velocity = lateralSpeed + omega * error;
+    final decay = exp(-omega * dt);
+    x = (target + (error + velocity * dt) * decay).clamp(-1.0, 1.0);
+    lateralSpeed = (lateralSpeed - omega * velocity * dt) * decay;
+    if (x.abs() >= 1 && lateralSpeed * x > 0) lateralSpeed = 0;
+    cameraX += (x - cameraX) * (1 - exp(-dt * 6.5));
+    lean +=
+        ((lateralSpeed * .053).clamp(-.19, .19) - lean) * (1 - exp(-dt * 13));
+    final previous = brake;
+    brake +=
+        ((slow > 0 ? 1 : 0) - brake) * (1 - exp(-dt * (slow > 0 ? 19 : 6)));
+    bodyPitch = bodyPitch * exp(-dt * 8) + (brake - previous) * .16;
+  }
+
   final rewards = <FloatingReward>[];
   // Modest increase from 0.24/0.32, with a gentle eight-second launch ramp.
   double get cruiseSpeed => fast ? .37 : .28;
   double get speed =>
-      cruiseSpeed *
-      (.9 + .1 * (rideTime / 8).clamp(0, 1)) *
-      (slow > 0 ? .5 : 1);
+      cruiseSpeed * (.9 + .1 * (rideTime / 8).clamp(0, 1)) * (1 - .49 * brake);
   double get motion => distance * 28;
 
   bool fast = false, rocking = true;
   double magnetTime = 0, rainbowTime = 0, rideTime = 0, formTime = 0;
   VehicleForm form = VehicleForm.car;
+  VehicleForm previousForm = VehicleForm.car;
+  double strideStart = 0;
   int transformCycle = 0, smashed = 0;
   bool get transformed => form != VehicleForm.car && formTime > 0;
   void transform(VehicleForm value) {
     if (value == VehicleForm.car || transformed) return;
+    previousForm = form;
+    strideStart = distance;
     form = value;
     formTime = 10;
     transition = .65;
@@ -114,8 +141,8 @@ class GameModel {
         Spark(
           px,
           py,
-          (random.nextDouble() - .5) * 1.7,
-          -.25 - random.nextDouble() * .45,
+          (i.isEven ? 1 : -1) * (1.15 + random.nextDouble() * 1.7),
+          -.26 - random.nextDouble() * .37,
           [0xffffaf64, 0xffffe6be, 0xffe38348][i % 3],
           shard: true,
         ),
@@ -195,8 +222,8 @@ class GameModel {
         Spark(
           px,
           py,
-          (random.nextDouble() - .5) * .8,
-          (random.nextDouble() - .6) * .7,
+          cos(2 * pi * i / count) * (.74 + random.nextDouble() * 1.45),
+          -.13 + sin(2 * pi * i / count) * (.12 + random.nextDouble() * .14),
           color,
         ),
       );
@@ -206,12 +233,19 @@ class GameModel {
   void spawn() {
     const lanes = [-.72, 0.0, .72];
     rows++;
-    final obstacle = random.nextInt(3);
+    // Place the next reward at most one lane away. A young driver should
+    // never need to cross the whole road in a single beat.
+    final choices = [
+      for (var i = 0; i < 3; i++)
+        if (_lastLane == null || (i - _lastLane!).abs() <= 1) i,
+    ];
+    final lane = rows == 1 ? 1 : choices[random.nextInt(choices.length)];
+    _lastLane = lane;
+    final obstacle = (lane + 1 + random.nextInt(2)) % 3;
     // One obstacle per row always leaves two open lanes.
     if (distance > .6 && random.nextDouble() < .72) {
       items.add(RoadItem(lanes[obstacle], -.12, ItemKind.cone));
     }
-    final lane = (obstacle + 1 + random.nextInt(2)) % 3;
     final transformRow = rows % 6 == 2 && !transformed;
     final transformKind = VehicleForm.values[1 + transformCycle % 4].pickup;
     if (transformRow) transformCycle++;
@@ -246,7 +280,9 @@ class GameModel {
       return;
     }
     if (state == PlayState.countdown) {
+      final oldDigit = countdown.ceil();
       countdown -= dt;
+      if (countdown > 0 && countdown.ceil() != oldDigit) events.add('start');
       if (countdown <= 0) {
         state = PlayState.driving;
         events.add('go');
@@ -260,8 +296,7 @@ class GameModel {
     impact = max(0, impact - dt);
     comboTime = max(0, comboTime - dt);
     if (comboTime <= 0) combo = 0;
-    lean +=
-        (((target - x) * 1.4).clamp(-.18, .18) - lean) * (1 - exp(-dt * 10));
+    _drive(dt);
     if (transformed && formTime > 3 && formTime - dt <= 3) {
       events.add('warning');
     }
@@ -277,6 +312,7 @@ class GameModel {
     if (formTime > 0) {
       formTime = max(0, formTime - dt);
       if (formTime <= 0) {
+        previousForm = form;
         form = VehicleForm.car;
         transition = .45;
         events.add('revert');
@@ -285,15 +321,13 @@ class GameModel {
         noticeTime = 2;
       }
     }
-    // Exponential easing is independent of frame rate, with an easy return to center.
-    x += (target - x) * (1 - exp(-dt * 7));
     magnetTime = max(0, magnetTime - dt);
     rainbowTime = max(0, rainbowTime - dt);
     shield = max(0, shield - dt);
     slow = max(0, slow - dt);
     distance += speed * dt;
     spawnIn -= dt;
-    if (spawnIn <= 0) {
+    if (spawnIn <= 0 && time > .88 / cruiseSpeed) {
       spawn();
       spawnIn += 1.25;
     }
@@ -305,7 +339,12 @@ class GameModel {
           (item.y - .76).abs() < .24) {
         item.x += (x - item.x) * (1 - exp(-dt * 11));
       }
-      if ((item.y - .76).abs() < .047 && (item.x - x).abs() < .22) {
+      // Pickups have a wider reach than obstacles. At the lane midpoint
+      // the child can safely slip between a cone and a reward.
+      final reach = item.kind == ItemKind.cone
+          ? (transformed ? .35 : .26)
+          : .32;
+      if ((item.y - .76).abs() < .047 && (item.x - x).abs() < reach) {
         if (item.kind == ItemKind.coin) {
           final value = rainbowTime > 0 ? 2 : 1;
           coins += value;
@@ -327,7 +366,7 @@ class GameModel {
         } else if (item.kind != ItemKind.cone) {
           final power = PowerUp.values[item.kind.index - 2];
           inventory[power] = min(3, inventory[power]! + 1);
-          notice = '${power.title}收好啦，点上方按钮使用';
+          notice = '${power.title}收好啦，点上方使用';
           noticeTime = 4;
           powersCollected++;
           events.add('pickup');
@@ -356,6 +395,7 @@ class GameModel {
         item.resolved = true;
         final gap = (item.x - x).abs();
         if (gap > .25 && gap < .55 && !transformed && shield <= 0) {
+          passPan = ((item.x - x) * 2.4).clamp(-1.0, 1.0);
           dodges++;
           events.add('near');
           notice = '躲得真棒！';
@@ -391,7 +431,7 @@ class GameModel {
       p.life -= dt * 1.5;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      p.vy += dt * .25;
+      p.vy += dt * (p.shard ? 1.86 : .47);
     }
     sparks.removeWhere((p) => p.life <= 0);
   }
@@ -400,12 +440,18 @@ class GameModel {
 class TiltController {
   double neutral = 0, filtered = 0, lastAngle = 0;
   bool hasReading = false;
+  // A paused sensor has no live reading. Recalibrate on the next valid sample.
+  void awaitNeutral() {
+    hasReading = false;
+    filtered = 0;
+  }
+
   void calibrate() {
     neutral = lastAngle;
     filtered = 0;
   }
 
-  double sample(double ax, double ay, double az) {
+  double sample(double ax, double ay, double az, {double dt = .02}) {
     // Ignore a flat phone: the roll angle becomes indeterminate.
     if (sqrt(ax * ax + ay * ay) < 2) return filtered;
     lastAngle = atan2(-ax, ay);
@@ -420,8 +466,11 @@ class TiltController {
     while (angle < -pi) {
       angle += 2 * pi;
     }
-    final value = angle.abs() < .035 ? 0.0 : (angle / .44).clamp(-1.0, 1.0);
-    filtered += (value - filtered) * .18;
+    // Continuous dead band near centre, with more precision on small turns.
+    final amount = ((angle.abs() - .032) / (.44 - .032)).clamp(0.0, 1.0);
+    final value = angle.sign * amount * (.78 + .22 * amount);
+    final response = (value - filtered).abs() > .22 ? 22.0 : 14.0;
+    filtered += (value - filtered) * (1 - exp(-response * dt.clamp(.002, .08)));
     return filtered;
   }
 }

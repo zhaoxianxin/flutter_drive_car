@@ -55,8 +55,12 @@ class _DriverHomeState extends State<DriverHome>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   GameModel game = GameModel();
   final tilt = TiltController();
+  final sensorClock = Stopwatch();
+  double lastHorn = -1;
   late final Ticker ticker;
   final frames = ValueNotifier<int>(0);
+  final showroom = GameModel();
+  double showroomElapsed = 0;
   double hudElapsed = 0, audioElapsed = 0, lastHaptic = -1;
   String lastDrive = '';
   double lastCoinAt = -1;
@@ -114,7 +118,22 @@ class _DriverHomeState extends State<DriverHome>
         ? 0.0
         : (elapsed - previous!).inMicroseconds / 1000000;
     previous = elapsed;
-    if (!inGame) return;
+    if (!inGame) {
+      if (!gentleRock) return;
+      showroomElapsed += dt.clamp(0.0, .08);
+      if (showroomElapsed >= 1 / 24) {
+        showroom.rideTime += showroomElapsed;
+        showroom.distance += showroomElapsed * .077;
+        showroomElapsed = 0;
+        frames.value++;
+      }
+      return;
+    }
+    if (game.state == PlayState.paused ||
+        game.state == PlayState.ready ||
+        (game.state == PlayState.finished && game.celebration > 1)) {
+      return;
+    }
     game.update(dt);
     final changed = game.events.isNotEmpty;
     for (final event in game.events) {
@@ -123,7 +142,7 @@ class _DriverHomeState extends State<DriverHome>
           unawaited(
             GamePlatform.sound(
               event,
-              pan: game.x * .55,
+              pan: event == 'near' ? game.passPan : game.x * .55,
               pitch: event == 'coin' ? 1 + min(game.combo - 1, 7) * .045 : 1,
             ),
           );
@@ -154,7 +173,7 @@ class _DriverHomeState extends State<DriverHome>
     frames.value++;
     hudElapsed += dt;
     audioElapsed += dt;
-    if (changed || audioElapsed >= .15) {
+    if (changed || audioElapsed >= .075) {
       syncDrive();
       audioElapsed = 0;
     }
@@ -166,8 +185,10 @@ class _DriverHomeState extends State<DriverHome>
 
   void syncDrive({bool force = false}) {
     final playing = effects && inGame && game.moving;
-    final speed = (game.speed / .37).clamp(0.0, 1.0);
-    final key = '$playing/${game.form.name}/$scene/${(speed * 20).round()}';
+    final speed = game.speedFraction;
+    final turn = game.turnLoad;
+    final key =
+        '$playing/${game.form.name}/$scene/${(speed * 32).round()}/${(turn * 10).round()}';
     if (!force && key == lastDrive) return;
     lastDrive = key;
     unawaited(
@@ -176,6 +197,7 @@ class _DriverHomeState extends State<DriverHome>
         form: game.form.name,
         scene: scene,
         speed: speed,
+        turn: turn,
       ),
     );
   }
@@ -193,6 +215,9 @@ class _DriverHomeState extends State<DriverHome>
   void startSensor() {
     if (sensor != null) return;
     sensorFailed = false;
+    sensorClock
+      ..reset()
+      ..start();
     sensor = GamePlatform.sensor.receiveBroadcastStream().listen(
       (dynamic event) {
         final a = (event as List).cast<num>();
@@ -200,7 +225,10 @@ class _DriverHomeState extends State<DriverHome>
           a[0].toDouble(),
           a[1].toDouble(),
           a[2].toDouble(),
+          dt: sensorClock.elapsedMicroseconds / 1e6,
         );
+        sensorClock.reset();
+        if (game.state == PlayState.ready) frames.value++;
         if (game.state == PlayState.driving) {
           game.steer(value);
         }
@@ -222,6 +250,8 @@ class _DriverHomeState extends State<DriverHome>
   }
 
   void begin() {
+    tilt.awaitNeutral();
+    lastHorn = -1;
     setState(() {
       inGame = true;
       game = GameModel()
@@ -415,7 +445,8 @@ class _DriverHomeState extends State<DriverHome>
                         Positioned.fill(
                           child: CustomPaint(
                             painter: RoadPainter(
-                              game: GameModel(),
+                              game: showroom,
+                              animation: frames,
                               world: WorldTheme.all[scene],
                               preview: true,
                             ),
@@ -563,6 +594,7 @@ class _DriverHomeState extends State<DriverHome>
   );
   Widget playScreen() => LayoutBuilder(
     builder: (context, bounds) => Stack(
+      fit: StackFit.expand,
       children: [
         Positioned.fill(
           child: RepaintBoundary(
@@ -576,80 +608,81 @@ class _DriverHomeState extends State<DriverHome>
           ),
         ),
         SafeArea(
+          bottom: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+            padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 15,
-                        vertical: 11,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cream,
-                        borderRadius: BorderRadius.circular(22),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.monetization_on_rounded,
-                            color: Color(0xffe3ac37),
-                            size: 27,
-                          ),
-                          const SizedBox(width: 7),
-                          label('${game.coins}', size: 24),
-                        ],
+                    _meter(
+                      Icons.monetization_on_rounded,
+                      '${game.coins}',
+                      const Color(0xffffc038),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: LinearProgressIndicator(
+                          value: game.time / 90,
+                          minHeight: 7,
+                          backgroundColor: Colors.white54,
+                          color: const Color(0xff147785),
+                        ),
                       ),
                     ),
-                    const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cream,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: label('${game.time.ceil()} 秒', size: 16),
+                    const SizedBox(width: 12),
+                    _meter(
+                      Icons.timer_rounded,
+                      '${game.time.ceil()} 秒',
+                      const Color(0xff83e3e8),
                     ),
-                    const SizedBox(width: 10),
-                    roundIcon(Icons.pause_rounded, '暂停', pause),
+                    const SizedBox(width: 8),
+                    IconButton.filled(
+                      tooltip: '暂停',
+                      onPressed: pause,
+                      style: IconButton.styleFrom(
+                        minimumSize: const Size.square(46),
+                        backgroundColor: const Color(0xff203f52),
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: const Icon(Icons.pause_rounded, size: 26),
+                    ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(
-                    value: game.time / 90,
-                    minHeight: 5,
-                    backgroundColor: Colors.white.withValues(alpha: .5),
-                    color: WorldTheme.all[scene].accent,
-                  ),
-                ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 6),
                 powerBar(),
-                const Spacer(),
-                if (game.combo >= 3 && game.comboTime > 0)
-                  chip('连吃 ${game.combo} 枚', Icons.auto_awesome_rounded),
-                const SizedBox(height: 4),
-                if (game.transformed)
-                  chip(
-                    '${game.form.title}变身 ${game.formTime.ceil()}秒 · 撞开路障',
-                    Icons.bolt_rounded,
-                  )
-                else if (game.noticeTime > 0)
-                  chip(game.notice, Icons.auto_awesome_rounded),
-                if (game.slow > 0) chip('没关系，继续出发！', Icons.favorite_rounded),
-                if (game.state == PlayState.driving && game.time > 82)
-                  chip('像方向盘一样，轻轻左右转', Icons.screen_rotation_rounded),
-                const SizedBox(height: 10),
-                drivingConsole(),
-                const SizedBox(height: 14),
               ],
             ),
+          ),
+        ),
+        if (game.moving)
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: bounds.maxHeight * .188,
+            height: bounds.maxHeight * .042,
+            child: IgnorePointer(
+              child: Center(
+                child: FittedBox(fit: BoxFit.scaleDown, child: _feedback()),
+              ),
+            ),
+          ),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: bounds.maxHeight * .818,
+          bottom: 0,
+          child: Padding(
+            padding: EdgeInsets.only(
+              bottom: min(
+                bounds.maxHeight * .033,
+                MediaQuery.paddingOf(context).bottom,
+              ),
+            ),
+            child: drivingConsole(),
           ),
         ),
         if (game.state == PlayState.ready) overlay(readyCard()),
@@ -658,14 +691,27 @@ class _DriverHomeState extends State<DriverHome>
             child: IgnorePointer(
               child: Center(
                 child: Container(
-                  width: 138,
-                  height: 138,
-                  decoration: const BoxDecoration(
-                    color: cream,
+                  width: 116,
+                  height: 116,
+                  decoration: BoxDecoration(
+                    color: const Color(0xf01a3347),
                     shape: BoxShape.circle,
+                    border: Border.all(
+                      width: 8,
+                      color: game.countdown > 2
+                          ? const Color(0xffff795d)
+                          : game.countdown > 1
+                          ? const Color(0xffffc755)
+                          : const Color(0xff58e9a8),
+                    ),
                   ),
+
                   child: Center(
-                    child: label('${game.countdown.ceil()}', size: 72),
+                    child: label(
+                      '${game.countdown.ceil()}',
+                      size: 58,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
               ),
@@ -676,86 +722,141 @@ class _DriverHomeState extends State<DriverHome>
       ],
     ),
   );
+  Widget _meter(IconData icon, String value, Color accent) => ConstrainedBox(
+    constraints: BoxConstraints(
+      maxWidth: MediaQuery.sizeOf(context).width * .28,
+    ),
+    child: Container(
+      height: 40,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xf5203f52),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white38),
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: accent, size: 22),
+            const SizedBox(width: 5),
+            label(
+              value,
+              color: Colors.white,
+              size: 16,
+              weight: FontWeight.w900,
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _feedback() {
+    if (game.time <= 3.2) return chip('就要到终点啦！', Icons.sports_score_rounded);
+    if (game.transformed) {
+      return chip(
+        '${game.form.title}  ${game.formTime.ceil()} 秒 · 撞开路障',
+        Icons.bolt_rounded,
+      );
+    }
+    if (game.slow > 0) return chip('没关系，继续出发！', Icons.favorite_rounded);
+    if (game.noticeTime > 0) {
+      return chip(game.notice, Icons.auto_awesome_rounded);
+    }
+    if (game.combo >= 3 && game.comboTime > 0) {
+      return chip('连吃 ${game.combo} 枚', Icons.auto_awesome_rounded);
+    }
+    if (game.time > 82) {
+      return chip('像方向盘一样，轻轻左右转', Icons.screen_rotation_rounded);
+    }
+    return const SizedBox.shrink();
+  }
+
   Widget powerBar() => Row(
     children: PowerUp.values.map((p) {
-      final count = game.inventory[p]!;
-      final active = game.active(p);
-      final color = [
-        const Color(0xff74cae4),
-        const Color(0xffe59aba),
-        const Color(0xffe5bb56),
+      final count = game.inventory[p]!, active = game.active(p);
+      final color = const [
+        Color(0xff46c6f1),
+        Color(0xfffd8fa6),
+        Color(0xffffc453),
+      ][p.index];
+      final icon = const [
+        Icons.shield_rounded,
+        Icons.attractions_rounded,
+        Icons.star_rounded,
       ][p.index];
       final available = game.moving && count > 0 && !active;
       return Expanded(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 3),
           child: Semantics(
-            label: '${p.title}，$count 个，${active ? '使用中' : '点击使用'}',
+            label:
+                '${p.title}，$count 个，${active
+                    ? '使用中'
+                    : available
+                    ? '点我使用'
+                    : '路上拾取'}',
             child: FilledButton.tonal(
               onPressed: available
                   ? () {
-                      setState(() {
-                        game.usePower(p);
-                      });
+                      setState(() => game.usePower(p));
                     }
                   : null,
               style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 3),
-                backgroundColor: Color.lerp(color, Colors.white, .7),
-                disabledBackgroundColor: active
-                    ? color
-                    : cream.withValues(alpha: .85),
+                minimumSize: const Size(0, 48),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
                 foregroundColor: ink,
-                disabledForegroundColor: active ? ink : const Color(0xff6c8687),
+                backgroundColor: const Color(0xfffffcf1),
+                disabledForegroundColor: active ? ink : const Color(0xff365466),
+                disabledBackgroundColor: active
+                    ? Color.lerp(color, Colors.white, .34)
+                    : const Color(0xdaf4fcff),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(17),
                   side: BorderSide(
-                    color: active ? Colors.white : color,
-                    width: active ? 2 : 1,
+                    color: available ? color : Colors.white60,
+                    width: available ? 2 : 1,
                   ),
                 ),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        [
-                          Icons.shield_rounded,
-                          Icons.attractions_rounded,
-                          Icons.star_rounded,
-                        ][p.index],
-                        size: 23,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        active ? '${game.remaining(p).ceil()}秒' : '×$count',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    p.title,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 13,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      icon,
+                      size: 25,
+                      color: active ? ink : Color.lerp(color, ink, .18),
                     ),
-                  ),
-                  Text(
-                    active
-                        ? '正在生效'
-                        : count > 0
-                        ? '点我使用'
-                        : '路上拾取',
-                    style: const TextStyle(fontSize: 10),
-                  ),
-                ],
+                    const SizedBox(width: 5),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          p.title,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 12,
+                          ),
+                        ),
+                        Text(
+                          active
+                              ? '${game.remaining(p).ceil()} 秒'
+                              : available
+                              ? '使用 ×$count'
+                              : '× 0',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -763,43 +864,40 @@ class _DriverHomeState extends State<DriverHome>
       );
     }).toList(),
   );
-  Widget drivingConsole() => SizedBox(
-    height: 106,
-    child: Center(
+
+  Widget drivingConsole() => Center(
+    child: FittedBox(
+      fit: BoxFit.contain,
       child: Semantics(
         button: true,
         label: '按喇叭',
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: () {
-            if (game.moving && effects) unawaited(GamePlatform.sound('horn'));
+            if (!game.moving || game.rideTime - lastHorn < .35) return;
+            lastHorn = game.rideTime;
+            if (effects) unawaited(GamePlatform.sound('horn'));
           },
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox(
-                width: 94,
-                height: 84,
-                child: RepaintBoundary(
-                  child: AnimatedBuilder(
-                    animation: frames,
-                    builder: (context, child) => CustomPaint(
+          child: SizedBox.square(
+            dimension: 134,
+            child: RepaintBoundary(
+              child: AnimatedBuilder(
+                animation: frames,
+                builder: (context, child) {
+                  final elapsed = game.rideTime - lastHorn;
+                  final pressed = elapsed >= 0 && elapsed < .18;
+                  return Transform.scale(
+                    scale: pressed ? 1 - .07 * sin(pi * elapsed / .18) : 1,
+                    child: CustomPaint(
                       painter: WheelPainter(
-                        game.x * .9,
-                        color: const Color(0xff355c67),
+                        (game.target * .7 + game.x * .3) * 1.22,
+                        color: const Color(0xff578094),
                       ),
                     ),
-                  ),
-                ),
+                  );
+                },
               ),
-              const Text(
-                '按方向盘 · 嘟嘟',
-                style: TextStyle(
-                  color: Color(0xffffedc3),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -854,10 +952,10 @@ class _DriverHomeState extends State<DriverHome>
       SizedBox(
         width: 115,
         height: 115,
-        child: CustomPaint(
-          painter: WheelPainter(
-            sin(DateTime.now().millisecondsSinceEpoch / 600) * .35,
-          ),
+        child: AnimatedBuilder(
+          animation: frames,
+          builder: (context, _) =>
+              CustomPaint(painter: WheelPainter(tilt.filtered * 1.15)),
         ),
       ),
       const SizedBox(height: 18),
@@ -903,7 +1001,7 @@ class _DriverHomeState extends State<DriverHome>
       const SizedBox(height: 12),
       TextButton.icon(
         onPressed: () {
-          tilt.calibrate();
+          tilt.awaitNeutral();
           game.steer(0);
           resume();
         },
@@ -957,6 +1055,15 @@ class _DriverHomeState extends State<DriverHome>
       label('枚闪闪的金币', size: 14, color: const Color(0xff849184)),
       const SizedBox(height: 15),
       chip('最佳记录  $best', Icons.emoji_events_rounded),
+      if (game.bestCombo >= 3 || game.smashed > 0) ...[
+        const SizedBox(height: 10),
+        FittedBox(
+          child: label(
+            '最长连吃 ${game.bestCombo} 枚  ·  撞开 ${game.smashed} 个路障',
+            size: 14,
+          ),
+        ),
+      ],
       const SizedBox(height: 22),
       label('看看远处，和眼睛一起休息一下吧', size: 12, color: const Color(0xff849184)),
       const SizedBox(height: 22),
@@ -1039,7 +1146,7 @@ class _DriverHomeState extends State<DriverHome>
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('金币和碰撞音效'),
+                    title: const Text('行驶声和游戏音效'),
                     secondary: const Icon(Icons.volume_up_rounded),
                     value: effects,
                     onChanged: (v) {

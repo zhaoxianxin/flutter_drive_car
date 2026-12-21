@@ -2,9 +2,18 @@
 
 为约4岁儿童设计的 Flutter 离线驾驶游戏。双手竖握手机，像方向盘一样左右转动，控制小车收集金币、躲避软路障。包含草地、海边、糖果三种场景，以及粒子、保护泡泡、原创背景音乐和音效。
 
+## 本机双端打包
+
+在这台 Mac 上双击 [双端打包.command](双端打包.command)，或在 Flutter 项目目录运行 `python3 tools/package_mobile.py`。脚本读取 `pubspec.yaml` 的版本号和构建号，依次构建 Android release 和 iOS Ad Hoc，并核对包名、版本与签名。两个平台都通过后才更新本机 `dist/`，不会上传到分发平台。脚本使用本机已缓存的 Dart 依赖。
+
+- `little-driver-android.apk` 和 `little-driver-ios.ipa` 始终指向最近一次成功打包的版本。
+- `little-driver-v1.4.0+6.apk` 和 `little-driver-v1.4.0+6.ipa` 是按版本保存的文件示例。同一版本与构建号再次打包会覆盖对应文件。
+- 新版打包前修改 `pubspec.yaml` 中的 `version`，例如 `1.4.1+7`。脚本不会自行修改版本。
+- iOS 使用团队 D76FYB6A7W 的自动签名，只能安装到该次 Ad Hoc 描述文件包含的设备。安卓沿用本项目测试签名。
+
 ## 开始体验
 
-安卓安装 `dist/little-driver-android.apk`。iPhone版可通过Xcode自动签名安装，当前工程选择上海诚助团队 `D76FYB6A7W`；真机需包含在开发描述文件中。
+当前体验版为 1.4.0（构建号 6）。安卓使用 `dist/little-driver-android.apk`，iPhone 使用 `dist/little-driver-ios.ipa`。后者仅支持已加入本次 Ad Hoc 描述文件的设备。
 
 1. 打开「小小司机」，选择场景，点「开车出发」。
 2. 竖握手机，上端朝上，屏幕稍向自己倾斜；保持舒服的姿势，点「准备好啦，出发！」完成校准。
@@ -28,7 +37,7 @@
 
 ## 开发与构建
 
-使用 Flutter 3.47.5 所附 Dart 3.13，Android Gradle Plugin 8.11.1、Gradle 8.14.3、Kotlin 2.2.20、JDK 21、Android SDK 35。Android最低API以Flutter默认minSdk配置为准，iOS最低版本以 Xcode 工程配置为准。无第三方运行时插件。
+本次构建使用 Flutter 3.47.9 所附 Dart 3.13，Android Gradle Plugin 8.11.1、Gradle 8.14.3、Kotlin 2.2.20、JDK 21、Android SDK 35。Android最低API以Flutter默认minSdk配置为准，iOS最低版本以 Xcode 工程配置为准。无第三方运行时插件。
 
 ```sh
 flutter pub get
@@ -42,16 +51,32 @@ flutter build ios --release
 
 安卓体验包使用debug签名的release构建，便于本地安装，不是商店发布签名。iPhone使用用户指定团队的自动开发签名，未发布到App Store。网络依赖只在构建时下载；游戏运行不需要网络权限。
 
-本工程没有C++目标，安卓配置清除了Flutter用于触发NDK下载的空CMake目标，并保留预编译运行库的符号，不需要额外下载NDK；如后续加入C/C++或FFI依赖，应移除此配置并安装对应NDK。
+项目没有 C++ 目标。Android 构建使用 NDK 28.2.13676358 的工具移除预编译引擎库中的调试符号，生成同时支持 arm32、arm64 和 x86_64 的通用体验包。
 
-安卓交付包已生成：`dist/little-driver-android.apk`，版本1.1.1，支持Android 7.0及以上，包含arm32、arm64和x86_64架构。按要求跳过发布Lint与额外安卓试玩；此前Dart静态分析和8项自动测试已通过。
+最低支持 Android 7.0。
+
+## 1.4 画面与动作
+
+恐龙和戴头盔的小猪车手背对镜头，朝前方跑动。两脚交替蹬地、腾空、收腿和落地，两臂相对双腿反向摆动，转弯时头部随方向偏转。恐龙摆尾，小猪的围巾和耳朵随风摆动。飞机逐渐升起、压翼转弯，结束前降低高度。坦克两条履带在转弯时有速度差，炮塔跟随转向。小车车轮贴地，悬挂、旗子、车窗反光和刹车灯各自响应行驶状态。
+
+起伏弯道、道具和角色脚下的路面共用投影。远处有分层云、热气球、飞鸟和山脊，近处可见花丛、围栏、海面波光和彩色糖果。道路上有转动的星形金币、悬浮的道具球和带反光条的路锥。撞碎路锥时，橙白碎片向两侧弹出并下落。
+
+[双角色跑步](docs/qa/v14-runners.gif) · [三个场景](docs/qa/v14-ride.png) · [转向、吃币和飞机变身](docs/qa/v14-drive.gif) · [设计说明](docs/game-design.md)
+
+使用 `flutter analyze` 和 `flutter test` 检查项目。另有两个预览导出测试，使用预设输入驱动游戏本身，动图不含声音。可在这台 Mac 上运行以下命令复现。
+
+```sh
+frames=$(mktemp -d)
+flutter test --dart-define=RIDE_FRAMES="$frames" tools/render_ride_test.dart tools/render_runners_test.dart
+swift tools/encode_motion.swift "$frames"
+```
 
 ## 版本1点1新增体验
 
 - 透视道路、远山和天空、近大远小的物体、带高光和阴影的玩具车，底部玩具仪表台与可按喇叭的方向盘。
 - 轻轻摇摆只作用于车身；家长设置可关闭，不会晃动整个画面。
 - 泡泡盾、小磁铁、彩虹星：拾取后进入顶部按钮，点击使用；分别保护8秒、吸金币8秒、双倍金币6秒，每类最多存3个。
-- 飞机、坦克、恐龙、佩奇：碰到相应图案的盒子后自动变身10秒，期间撞碎路障，不会再生成或保留其他变身盒子；结束回到小车并短暂保护。
+- 飞机、坦克、恐龙、小猪车手：碰到相应图案的道具后自动变身10秒，期间撞碎路障，不会再生成或保留其他变身道具；结束回到小车并短暂保护。
 - 儿歌器乐版小星星、两只老虎，以及原创欢乐兜风；在家长设置选择，在暂停页也可换歌。录音由本项目重新编排合成，详见assets/audio/README.md。
 
 本次17项测试通过，覆盖4种自动变身、变身期间禁刷、碎块、暂停冻结、道具库存、吸金币、双倍奖励、按钮使用及全部场景造型绘制。

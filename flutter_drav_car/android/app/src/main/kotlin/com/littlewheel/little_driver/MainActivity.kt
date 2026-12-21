@@ -21,6 +21,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     private val loaded = mutableSetOf<Int>()
     private var music: MediaPlayer? = null
     private var selectedTrack = -1
+    private var roadStream = 0
     private var engineStream = 0
     private var ambientStream = 0
     private var engineName = ""
@@ -31,7 +32,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     private val ambiences = listOf("grass", "sea", "candy")
 
     private fun stopDrive() {
-        pool?.stop(engineStream); pool?.stop(ambientStream)
+        pool?.stop(engineStream); pool?.stop(ambientStream); pool?.stop(roadStream); roadStream = 0
         engineStream = 0; ambientStream = 0; engineName = ""; ambientName = ""
     }
     private fun drive(args: Map<*, *>?) {
@@ -39,13 +40,14 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         val form = (args["form"] as? String).takeIf { engines.contains(it) } ?: "car"
         val scene = ((args["scene"] as? Number)?.toInt() ?: 0).coerceIn(0, 2)
         val speed = ((args["speed"] as? Number)?.toFloat() ?: 0f).coerceIn(0f, 1f)
+        val turn = ((args["turn"] as? Number)?.toFloat() ?: 0f).coerceIn(0f, 1f)
         val engine = "engine_$form"
         val ambience = "ambient_${ambiences[scene]}"
         if (engineName != engine || engineStream == 0) {
             pool?.stop(engineStream); engineStream = 0
             val id = sounds[engine]
             if (id != null && loaded.contains(id)) {
-                engineStream = pool?.play(id, .18f, .18f, 1, -1, 1f) ?: 0
+                engineStream = pool?.play(id, .18f, .18f, 3, -1, 1f) ?: 0
                 engineName = engine
             }
         }
@@ -53,12 +55,29 @@ class MainActivity : FlutterActivity(), SensorEventListener {
             pool?.stop(ambientStream); ambientStream = 0
             val id = sounds[ambience]
             if (id != null && loaded.contains(id)) {
-                ambientStream = pool?.play(id, .14f, .14f, 0, -1, 1f) ?: 0
+                ambientStream = pool?.play(id, .14f, .14f, 3, -1, 1f) ?: 0
                 ambientName = ambience
             }
         }
-        pool?.setRate(engineStream, .84f + speed * .22f)
-        val volume = .11f + speed * .08f
+        if (roadStream == 0) {
+            val id = sounds["rolling"]
+            if (id != null && loaded.contains(id)) {
+                roadStream = pool?.play(id, 0f, 0f, 3, -1, 1f) ?: 0
+            }
+        }
+        val roadMix = when (form) {
+            "car", "tank" -> .04f + .115f * speed + .12f * turn
+            "plane" -> .06f + .14f * speed + .08f * turn
+            else -> .05f * speed
+        }
+        pool?.setVolume(roadStream, roadMix, roadMix)
+        pool?.setRate(roadStream, .66f + speed * .46f)
+        val rate = when (form) {
+            "car", "tank", "plane" -> .61f + speed * .53f + turn * .09f
+            else -> (speed * 1.319f).coerceIn(.5f, 1.5f)
+        }
+        pool?.setRate(engineStream, rate)
+        val volume = .105f + speed * .10f + turn * .034f
         pool?.setVolume(engineStream, volume, volume)
     }
     override fun configureFlutterEngine(engine: FlutterEngine) {
@@ -70,7 +89,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         pool?.setOnLoadCompleteListener { _, id, status ->
             if (status == 0) { loaded.add(id); latestDrive?.let { drive(it) } }
         }
-        for (name in effects + engines.map { "engine_$it" } + ambiences.map { "ambient_$it" }) {
+        for (name in effects + "rolling" + engines.map { "engine_$it" } + ambiences.map { "ambient_$it" }) {
             assets.openFd("flutter_assets/assets/audio/$name.wav").use { sounds[name] = pool!!.load(it, 1) }
         }
         EventChannel(engine.dartExecutor.binaryMessenger, "little_driver/tilt")
